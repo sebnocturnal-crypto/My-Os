@@ -302,6 +302,8 @@ void idt_init(void) {
 #define KEYBOARD_DATA_PORT 0x60
 
 static int shift_pressed = 0;
+static volatile int gui_active = 0;
+static volatile int gui_exit = 0;
 
 // Scancode -> ASCII (set 1). Index 0..127.
 static const char keymap[128] = {
@@ -339,6 +341,7 @@ static void keyboard_handler(void) {
 
     if (scancode & 0x80) return;   // key release — ignore
 
+    if (gui_active && scancode == 0x01) { gui_exit = 1; return; }
     char c = shift_pressed ? keymap_shift[scancode] : keymap[scancode];
     if (c != 0) {
         shell_input(c);
@@ -359,6 +362,7 @@ static void timer_init(void) {
 }
 
 static int mouse_x = 40, mouse_y = 12;
+static int gui_mouse_x = 160, gui_mouse_y = 100;
 static uint32_t mouse_buttons = 0, mouse_packets = 0;
 static uint8_t mouse_cycle = 0;
 static uint8_t mouse_packet[3];
@@ -403,6 +407,12 @@ static void mouse_handler(void) {
     if (mouse_packet[0] & 0x20) dy -= 256;
     mouse_x += dx / 4;
     mouse_y -= dy / 4;
+    gui_mouse_x += dx;
+    gui_mouse_y -= dy;
+    if (gui_mouse_x < 0) gui_mouse_x = 0;
+    if (gui_mouse_x > 319) gui_mouse_x = 319;
+    if (gui_mouse_y < 0) gui_mouse_y = 0;
+    if (gui_mouse_y > 199) gui_mouse_y = 199;
     if (mouse_x < 0) mouse_x = 0;
     if (mouse_x > 79) mouse_x = 79;
     if (mouse_y < 0) mouse_y = 0;
@@ -481,6 +491,88 @@ static void fs_ls(void) {
 }
 
 // ============================================================
+//  6d. PHASE 6 — Nocturnal desktop (VGA mode 13h, 320x200)
+// ============================================================
+static void vga_write_regs(const uint8_t *regs) {
+    outb(0x3C2, regs[0]);
+    for (int i = 0; i < 5; i++) { outb(0x3C4, (uint8_t)i); outb(0x3C5, regs[1 + i]); }
+    outb(0x3CE, 0x06); outb(0x3CF, regs[6]);
+    for (int i = 0; i < 9; i++) { outb(0x3D4, (uint8_t)i); outb(0x3D5, regs[7 + i]); }
+    for (int i = 0x10; i < 0x19; i++) {
+        inb(0x3DA); outb(0x3C0, (uint8_t)i); outb(0x3C0, regs[16 + (i - 0x10)]);
+    }
+    for (int i = 0; i < 9; i++) { outb(0x3CE, (uint8_t)i); outb(0x3CF, regs[25 + i]); }
+    inb(0x3DA); outb(0x3C0, 0x20);
+}
+static const uint8_t regs_320x200[34] = {
+  0x63,0x03,0x01,0x0F,0x00,0x0E,0x41,
+  0x5F,0x4F,0x50,0x82,0x54,0x80,0xBF,0x1F,0x00,
+  0x41,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x40,0x05,0x0F,0xFF
+};
+static const uint8_t regs_text[34] = {
+  0x67,0x03,0x00,0x03,0x00,0x02,0x0E,
+  0x5F,0x4F,0x50,0x82,0x55,0x81,0xBF,0x1F,0x00,
+  0x4F,0x0F,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x10,0x0E,0x00,0xFF
+};
+#define FB ((volatile uint8_t*)0xA0000)
+#define COL_BLACK 0
+#define COL_EMBER 42
+#define COL_STEEL 8
+#define COL_DARK 16
+#define COL_WHITE 15
+static void gui_rect(int x, int y, int w, int h, uint8_t c) {
+    for (int j = y; j < y + h; j++)
+        for (int i = x; i < x + w; i++)
+            if (i >= 0 && i < 320 && j >= 0 && j < 200) FB[j * 320 + i] = c;
+}
+static void gui_border(int x, int y, int w, int h, uint8_t c) {
+    gui_rect(x, y, w, 1, c); gui_rect(x, y + h - 1, w, 1, c);
+    gui_rect(x, y, 1, h, c); gui_rect(x + w - 1, y, 1, h, c);
+}
+static void gui_draw(void) {
+    gui_rect(0, 0, 320, 200, COL_BLACK);
+    gui_rect(0, 0, 320, 14, COL_DARK);
+    gui_rect(0, 14, 320, 1, COL_EMBER);
+    gui_rect(8, 5, 40, 4, COL_EMBER);
+    gui_rect(280, 5, 32, 4, COL_STEEL);
+    gui_rect(60, 40, 200, 110, COL_DARK);
+    gui_border(60, 40, 200, 110, COL_EMBER);
+    gui_rect(60, 40, 200, 12, COL_EMBER);
+    gui_rect(246, 43, 10, 6, COL_BLACK);
+    gui_rect(72, 64, 120, 4, COL_STEEL);
+    gui_rect(72, 76, 160, 4, COL_STEEL);
+    gui_rect(72, 88, 90, 4, COL_STEEL);
+    gui_rect(90, 178, 140, 18, COL_DARK);
+    gui_border(90, 178, 140, 18, COL_STEEL);
+    gui_rect(102, 182, 24, 10, COL_EMBER);
+    gui_rect(148, 182, 24, 10, COL_STEEL);
+    gui_rect(194, 182, 24, 10, COL_STEEL);
+    int cx = gui_mouse_x, cy = gui_mouse_y;
+    for (int j = 0; j < 10; j++)
+        for (int i = 0; i <= j && i < 6; i++)
+            if (cx + i < 320 && cy + j < 200) FB[(cy + j) * 320 + cx + i] = COL_EMBER;
+    if (cx < 320 && cy < 200) FB[cy * 320 + cx] = COL_WHITE;
+}
+static void gui_run(void) {
+    vga_write_regs(regs_320x200);
+    gui_active = 1; gui_exit = 0;
+    int last_x = -1, last_y = -1;
+    while (!gui_exit) {
+        if (gui_mouse_x != last_x || gui_mouse_y != last_y) {
+            gui_draw();
+            last_x = gui_mouse_x; last_y = gui_mouse_y;
+        }
+        asm volatile("hlt");
+    }
+    gui_active = 0;
+    vga_write_regs(regs_text);
+    terminal_clear();
+    terminal_writestring("Back to shell. Phase 6 desktop closed.\n");
+}
+
+// ============================================================
 //  7. SHELL — echo, backspace, and commands
 // ============================================================
 
@@ -501,7 +593,7 @@ static void shell_run_command(void) {
     shell_buf[shell_len] = '\0';
 
     if (str_equal(shell_buf, "help")) {
-        terminal_writestring("Commands: help, clear, echo <text>, about, mem, memtest, uptime, mouse, tasks, ls, cat <file>, write <file> <text>, rm <file>\n");
+        terminal_writestring("Commands: help, clear, echo <text>, about, mem, memtest, uptime, mouse, tasks, ls, cat <file>, write <file> <text>, rm <file>, gui\n");
     } else if (str_equal(shell_buf, "clear")) {
         terminal_clear();
     } else if (str_equal(shell_buf, "about")) {
@@ -542,6 +634,8 @@ static void shell_run_command(void) {
         terminal_writestring("\nMove/click in QEMU, then run mouse again.\n");
     } else if (str_equal(shell_buf, "tasks")) {
         scheduler_demo();
+    } else if (str_equal(shell_buf, "gui")) {
+        gui_run();
     } else if (str_equal(shell_buf, "ls")) {
         fs_ls();
     } else if (shell_len > 4 && shell_buf[0]=='c' && shell_buf[1]=='a' && shell_buf[2]=='t' && shell_buf[3]==' ') {
@@ -646,9 +740,9 @@ void kernel_main(void) {
     terminal_clear();
 
     terminal_setcolor(COLOR_LIGHT_GREEN);
-    terminal_writestring("MY OS - Phase 5 kernel in C\n");
+    terminal_writestring("MY OS - Phase 6 kernel in C\n");
     terminal_setcolor(COLOR_LIGHT_GRAY);
-    terminal_writestring("VGA, GDT, IDT, keyboard, paging, heap, timer, mouse, tasks, filesystem are live.\n");
+    terminal_writestring("VGA, GDT, IDT, keyboard, paging, heap, timer, mouse, tasks, filesystem, desktop are live. Type gui.\n");
     terminal_writestring("Type 'help' and press Enter.\n\n");
 
     gdt_init();
