@@ -91,7 +91,7 @@ isr_default:
 isr_common_stub:
     pusha                       ; save all general registers
     mov ax, ds
-    push ax                     ; save data segment
+    push eax                    ; save data segment (32-bit push keeps struct regs aligned)
     mov ax, 0x10                ; kernel data segment (from our GDT)
     mov ds, ax
     mov es, ax
@@ -100,7 +100,7 @@ isr_common_stub:
     push esp                    ; pointer to saved registers -> C
     call irq_handler
     pop esp
-    pop ax                      ; restore data segment
+    pop eax                     ; restore data segment
     mov ds, ax
     mov es, ax
     mov fs, ax
