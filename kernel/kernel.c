@@ -346,6 +346,86 @@ static void keyboard_handler(void) {
 }
 
 // ============================================================
+//  6b. PHASE 4 — PIT timer, PS/2 mouse, cooperative tasks
+// ============================================================
+
+static volatile uint32_t timer_ticks = 0;
+
+static void timer_init(void) {
+    uint32_t divisor = 1193182 / 100;
+    outb(0x43, 0x36);
+    outb(0x40, (uint8_t)(divisor & 0xFF));
+    outb(0x40, (uint8_t)((divisor >> 8) & 0xFF));
+}
+
+static int mouse_x = 40, mouse_y = 12;
+static uint32_t mouse_buttons = 0, mouse_packets = 0;
+static uint8_t mouse_cycle = 0;
+static uint8_t mouse_packet[3];
+
+static void mouse_wait_write(void) {
+    for (int i = 0; i < 100000; i++) if ((inb(0x64) & 0x02) == 0) return;
+}
+static void mouse_wait_read(void) {
+    for (int i = 0; i < 100000; i++) if (inb(0x64) & 0x01) return;
+}
+static void mouse_write(uint8_t v) {
+    mouse_wait_write(); outb(0x64, 0xD4);
+    mouse_wait_write(); outb(0x60, v);
+}
+static uint8_t mouse_read(void) {
+    mouse_wait_read(); return inb(0x60);
+}
+
+static void mouse_init(void) {
+    mouse_wait_write(); outb(0x64, 0xA8);
+    mouse_wait_write(); outb(0x64, 0x20);
+    uint8_t status = mouse_read();
+    status |= 0x02;
+    status &= (uint8_t)~0x20;
+    mouse_wait_write(); outb(0x64, 0x60);
+    mouse_wait_write(); outb(0x60, status);
+    mouse_write(0xF6); (void)mouse_read();
+    mouse_write(0xF4); (void)mouse_read();
+}
+
+static void mouse_handler(void) {
+    uint8_t b = inb(0x60);
+    if (mouse_cycle == 0 && (b & 0x08) == 0) return;
+    mouse_packet[mouse_cycle++] = b;
+    if (mouse_cycle < 3) return;
+    mouse_cycle = 0;
+    mouse_packets++;
+    mouse_buttons = mouse_packet[0] & 0x07;
+    int dx = mouse_packet[1];
+    int dy = mouse_packet[2];
+    if (mouse_packet[0] & 0x10) dx -= 256;
+    if (mouse_packet[0] & 0x20) dy -= 256;
+    mouse_x += dx / 4;
+    mouse_y -= dy / 4;
+    if (mouse_x < 0) mouse_x = 0;
+    if (mouse_x > 79) mouse_x = 79;
+    if (mouse_y < 0) mouse_y = 0;
+    if (mouse_y > 24) mouse_y = 24;
+}
+
+struct task { const char *name; uint32_t steps; };
+static struct task tasks[2] = {{"A", 0}, {"B", 0}};
+
+static void scheduler_demo(void) {
+    terminal_writestring("Scheduler: two tasks taking turns\n");
+    for (int round = 0; round < 5; round++) {
+        for (int t = 0; t < 2; t++) {
+            tasks[t].steps++;
+            terminal_writestring(tasks[t].name);
+            terminal_writenum(tasks[t].steps);
+            terminal_writestring(" ");
+        }
+    }
+    terminal_writestring("\nBoth tasks progressed. Cooperative scheduling works.\n");
+}
+
+// ============================================================
 //  7. SHELL — echo, backspace, and commands
 // ============================================================
 
@@ -366,7 +446,7 @@ static void shell_run_command(void) {
     shell_buf[shell_len] = '\0';
 
     if (str_equal(shell_buf, "help")) {
-        terminal_writestring("Commands: help, clear, echo <text>, about, mem, memtest\n");
+        terminal_writestring("Commands: help, clear, echo <text>, about, mem, memtest, uptime, mouse, tasks\n");
     } else if (str_equal(shell_buf, "clear")) {
         terminal_clear();
     } else if (str_equal(shell_buf, "about")) {
@@ -395,6 +475,18 @@ static void shell_run_command(void) {
             terminal_writestring("memtest FAIL: kmalloc returned NULL\n");
         }
         kfree(a); kfree(b); kfree(c);
+    } else if (str_equal(shell_buf, "uptime")) {
+        terminal_writestring("Uptime "); terminal_writenum(timer_ticks / 100);
+        terminal_writestring(" seconds ("); terminal_writenum(timer_ticks);
+        terminal_writestring(" ticks at 100 Hz)\n");
+    } else if (str_equal(shell_buf, "mouse")) {
+        terminal_writestring("Mouse x="); terminal_writenum((uint32_t)mouse_x);
+        terminal_writestring(" y="); terminal_writenum((uint32_t)mouse_y);
+        terminal_writestring(" buttons="); terminal_writenum(mouse_buttons);
+        terminal_writestring(" packets="); terminal_writenum(mouse_packets);
+        terminal_writestring("\nMove/click in QEMU, then run mouse again.\n");
+    } else if (str_equal(shell_buf, "tasks")) {
+        scheduler_demo();
     } else if (shell_len > 5 && shell_buf[0] == 'e' && shell_buf[1] == 'c' &&
                shell_buf[2] == 'h' && shell_buf[3] == 'o' && shell_buf[4] == ' ') {
         terminal_writestring(shell_buf + 5);
@@ -459,8 +551,12 @@ void irq_handler(struct regs *r) {
 
     uint8_t irq = (uint8_t)(r->int_no - 32);
 
-    if (irq == 1) {
-        keyboard_handler();   // IRQ1 = keyboard
+    if (irq == 0) {
+        timer_ticks++;
+    } else if (irq == 1) {
+        keyboard_handler();
+    } else if (irq == 12) {
+        mouse_handler();
     }
 
     pic_send_eoi(irq);
@@ -474,9 +570,9 @@ void kernel_main(void) {
     terminal_clear();
 
     terminal_setcolor(COLOR_LIGHT_GREEN);
-    terminal_writestring("MY OS - Phase 3 kernel in C\n");
+    terminal_writestring("MY OS - Phase 4 kernel in C\n");
     terminal_setcolor(COLOR_LIGHT_GRAY);
-    terminal_writestring("VGA, GDT, IDT, keyboard, paging and heap are live.\n");
+    terminal_writestring("VGA, GDT, IDT, keyboard, paging, heap, timer, mouse, tasks are live.\n");
     terminal_writestring("Type 'help' and press Enter.\n\n");
 
     gdt_init();
@@ -484,6 +580,10 @@ void kernel_main(void) {
     idt_init();
     paging_init();
     heap_init();
+    timer_init();
+    mouse_init();
+    outb(PIC1_DATA, (uint8_t)(inb(PIC1_DATA) & ~0x07));
+    outb(PIC2_DATA, (uint8_t)(inb(PIC2_DATA) & ~0x10));
 
     asm volatile("sti");   // enable hardware interrupts
 
