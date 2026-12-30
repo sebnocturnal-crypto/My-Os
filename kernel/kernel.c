@@ -532,24 +532,81 @@ static void gui_border(int x, int y, int w, int h, uint8_t c) {
     gui_rect(x, y, w, 1, c); gui_rect(x, y + h - 1, w, 1, c);
     gui_rect(x, y, 1, h, c); gui_rect(x + w - 1, y, 1, h, c);
 }
+
+static int win_x = 60, win_y = 40, win_open = 1;
+static const char *glyph(char c) {
+    switch (c) {
+    case 'A': return "01110""10001""10001""11111""10001""10001""10001";
+    case 'B': return "11110""10001""10001""11110""10001""10001""11110";
+    case 'C': return "01110""10001""10000""10000""10000""10001""01110";
+    case 'D': return "11100""10010""10001""10001""10001""10010""11100";
+    case 'E': return "11111""10000""10000""11110""10000""10000""11111";
+    case 'F': return "11111""10000""10000""11110""10000""10000""10000";
+    case 'G': return "01110""10001""10000""10111""10001""10001""01111";
+    case 'H': return "10001""10001""10001""11111""10001""10001""10001";
+    case 'I': return "01110""00100""00100""00100""00100""00100""01110";
+    case 'K': return "10001""10010""10100""11000""10100""10010""10001";
+    case 'L': return "10000""10000""10000""10000""10000""10000""11111";
+    case 'M': return "10001""11011""10101""10101""10001""10001""10001";
+    case 'N': return "10001""11001""10101""10011""10001""10001""10001";
+    case 'O': return "01110""10001""10001""10001""10001""10001""01110";
+    case 'P': return "11110""10001""10001""11110""10000""10000""10000";
+    case 'R': return "11110""10001""10001""11110""10100""10010""10001";
+    case 'S': return "01111""10000""10000""01110""00001""00001""11110";
+    case 'T': return "11111""00100""00100""00100""00100""00100""00100";
+    case 'U': return "10001""10001""10001""10001""10001""10001""01110";
+    case 'W': return "10001""10001""10001""10101""10101""11011""10001";
+    case 'X': return "10001""01010""00100""00100""00100""01010""10001";
+    case 'Y': return "10001""01010""00100""00100""00100""00100""00100";
+    case '0': return "01110""10001""10011""10101""11001""10001""01110";
+    case '1': return "00100""01100""00100""00100""00100""00100""01110";
+    case '2': return "01110""10001""00001""00010""00100""01000""11111";
+    case '3': return "11111""00010""00100""00010""00001""10001""01110";
+    case '4': return "00010""00110""01010""10010""11111""00010""00010";
+    case '5': return "11111""10000""11110""00001""00001""10001""01110";
+    case '6': return "00110""01000""10000""11110""10001""10001""01110";
+    case '7': return "11111""00001""00010""00100""01000""01000""01000";
+    case '8': return "01110""10001""10001""01110""10001""10001""01110";
+    case '9': return "01110""10001""10001""01111""00001""00010""01100";
+    case '.': return "00000""00000""00000""00000""00000""01100""01100";
+    case '-': return "00000""00000""00000""01110""00000""00000""00000";
+    case ':': return "00000""01100""01100""00000""01100""01100""00000";
+    default: return "00000""00000""00000""00000""00000""00000""00000";
+    }
+}
+static void gui_text(int x, int y, const char *t, uint8_t c) {
+    for (int n = 0; t[n]; n++) {
+        const char *g = glyph(t[n]);
+        for (int j = 0; j < 7; j++)
+            for (int i = 0; i < 5; i++)
+                if (g[j * 5 + i] == '1') gui_rect(x + n * 6 + i, y + j, 1, 1, c);
+    }
+}
 static void gui_draw(void) {
     gui_rect(0, 0, 320, 200, COL_BLACK);
     gui_rect(0, 0, 320, 14, COL_DARK);
     gui_rect(0, 14, 320, 1, COL_EMBER);
-    gui_rect(8, 5, 40, 4, COL_EMBER);
-    gui_rect(280, 5, 32, 4, COL_STEEL);
-    gui_rect(60, 40, 200, 110, COL_DARK);
-    gui_border(60, 40, 200, 110, COL_EMBER);
-    gui_rect(60, 40, 200, 12, COL_EMBER);
-    gui_rect(246, 43, 10, 6, COL_BLACK);
-    gui_rect(72, 64, 120, 4, COL_STEEL);
-    gui_rect(72, 76, 160, 4, COL_STEEL);
-    gui_rect(72, 88, 90, 4, COL_STEEL);
+    gui_text(8, 4, "MY OS", COL_EMBER);
+    gui_text(262, 4, "PHASE 6", COL_STEEL);
+    if (win_open) {
+        gui_rect(win_x, win_y, 200, 110, COL_DARK);
+        gui_border(win_x, win_y, 200, 110, COL_EMBER);
+        gui_rect(win_x, win_y, 200, 12, COL_EMBER);
+        gui_text(win_x + 6, win_y + 3, "FILES", COL_BLACK);
+        gui_rect(win_x + 186, win_y + 3, 10, 6, COL_BLACK);
+        gui_text(win_x + 12, win_y + 24, "README.TXT", COL_WHITE);
+        gui_text(win_x + 12, win_y + 36, "ABOUT.TXT", COL_WHITE);
+        gui_text(win_x + 12, win_y + 56, "DRAG TITLE TO MOVE", COL_STEEL);
+        gui_text(win_x + 12, win_y + 68, "CLICK X TO CLOSE", COL_STEEL);
+    }
     gui_rect(90, 178, 140, 18, COL_DARK);
     gui_border(90, 178, 140, 18, COL_STEEL);
     gui_rect(102, 182, 24, 10, COL_EMBER);
     gui_rect(148, 182, 24, 10, COL_STEEL);
     gui_rect(194, 182, 24, 10, COL_STEEL);
+    gui_text(96, 184, "FILES", COL_WHITE);
+    gui_text(146, 184, "TERM", COL_WHITE);
+    gui_text(190, 184, "ABOUT", COL_WHITE);
     int cx = gui_mouse_x, cy = gui_mouse_y;
     for (int j = 0; j < 10; j++)
         for (int i = 0; i <= j && i < 6; i++)
@@ -576,7 +633,32 @@ static void gui_run(void) {
     gui_set_palette();
     gui_active = 1; gui_exit = 0;
     int last_x = -1, last_y = -1;
+    int dragging = 0, drag_dx = 0, drag_dy = 0, was_down = 0;
     while (!gui_exit) {
+        int down = (mouse_buttons & 1) != 0;
+        if (down && !was_down) {
+            if (win_open && gui_mouse_x >= win_x + 186 && gui_mouse_x < win_x + 196 &&
+                gui_mouse_y >= win_y + 3 && gui_mouse_y < win_y + 9) {
+                win_open = 0;
+            } else if (gui_mouse_y >= 178 && gui_mouse_y < 196 && gui_mouse_x >= 90 && gui_mouse_x < 230) {
+                win_open = 1;
+            } else if (win_open && gui_mouse_x >= win_x && gui_mouse_x < win_x + 200 &&
+                       gui_mouse_y >= win_y && gui_mouse_y < win_y + 12) {
+                dragging = 1; drag_dx = gui_mouse_x - win_x; drag_dy = gui_mouse_y - win_y;
+            }
+            last_x = -1;
+        }
+        if (!down) dragging = 0;
+        was_down = down;
+        if (dragging) {
+            win_x = gui_mouse_x - drag_dx;
+            win_y = gui_mouse_y - drag_dy;
+            if (win_x < 0) win_x = 0;
+            if (win_x > 120) win_x = 120;
+            if (win_y < 16) win_y = 16;
+            if (win_y > 66) win_y = 66;
+            last_x = -1;
+        }
         if (gui_mouse_x != last_x || gui_mouse_y != last_y) {
             gui_draw();
             last_x = gui_mouse_x; last_y = gui_mouse_y;
