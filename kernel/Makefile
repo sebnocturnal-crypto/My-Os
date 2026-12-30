@@ -8,7 +8,7 @@
 CC      = gcc
 CFLAGS  = -m32 -ffreestanding -O2 -Wall -Wextra \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin
-LDFLAGS = -m32 -T linker.ld -nostdlib
+LDFLAGS = -m32 -no-pie -T linker.ld -nostdlib
 
 ASM     = nasm
 ASMFLAGS = -f elf32
