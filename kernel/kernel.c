@@ -1,0 +1,461 @@
+// ============================================
+//  kernel.c — Phase 2: your first kernel in C
+//  VGA text printing, GDT, IDT, PS/2 keyboard,
+//  and a tiny shell. No BIOS, no libraries —
+//  just you and the hardware.
+// ============================================
+
+#include <stdint.h>
+#include <stddef.h>
+
+// ============================================================
+//  1. VGA TEXT MODE — writing straight to screen memory
+// ============================================================
+// In text mode the screen is 80 columns x 25 rows. Each cell
+// is 2 bytes: the character, then its color/attribute byte.
+// The cells live at physical address 0xB8000.
+
+#define VGA_WIDTH   80
+#define VGA_HEIGHT  25
+#define VGA_MEMORY  ((uint16_t*)0xB8000)
+
+// Colors (foreground). Add 0x80 for a background color.
+#define COLOR_BLACK         0x00
+#define COLOR_BLUE          0x01
+#define COLOR_GREEN         0x02
+#define COLOR_CYAN          0x03
+#define COLOR_RED           0x04
+#define COLOR_MAGENTA       0x05
+#define COLOR_BROWN         0x06
+#define COLOR_LIGHT_GRAY    0x07
+#define COLOR_DARK_GRAY     0x08
+#define COLOR_LIGHT_BLUE    0x09
+#define COLOR_LIGHT_GREEN   0x0A
+#define COLOR_LIGHT_CYAN    0x0B
+#define COLOR_LIGHT_RED     0x0C
+#define COLOR_LIGHT_MAGENTA 0x0D
+#define COLOR_YELLOW        0x0E
+#define COLOR_WHITE         0x0F
+
+static uint8_t terminal_row    = 0;
+static uint8_t terminal_column = 0;
+static uint8_t terminal_color  = COLOR_LIGHT_GRAY;
+
+static inline uint16_t vga_entry(unsigned char c, uint8_t color) {
+    return ((uint16_t)color << 8) | (uint16_t)c;
+}
+
+static void terminal_scroll(void) {
+    for (int y = 0; y < VGA_HEIGHT - 1; y++) {
+        for (int x = 0; x < VGA_WIDTH; x++) {
+            VGA_MEMORY[y * VGA_WIDTH + x] =
+                VGA_MEMORY[(y + 1) * VGA_WIDTH + x];
+        }
+    }
+    for (int x = 0; x < VGA_WIDTH; x++) {
+        VGA_MEMORY[(VGA_HEIGHT - 1) * VGA_WIDTH + x] =
+            vga_entry(' ', terminal_color);
+    }
+    terminal_row = VGA_HEIGHT - 1;
+}
+
+void terminal_putchar(char c) {
+    if (c == '\n') {
+        terminal_column = 0;
+        terminal_row++;
+    } else if (c == '\b') {
+        if (terminal_column > 0) terminal_column--;
+    } else {
+        VGA_MEMORY[terminal_row * VGA_WIDTH + terminal_column] =
+            vga_entry((unsigned char)c, terminal_color);
+        terminal_column++;
+    }
+    if (terminal_column >= VGA_WIDTH) {
+        terminal_column = 0;
+        terminal_row++;
+    }
+    if (terminal_row >= VGA_HEIGHT) {
+        terminal_scroll();
+    }
+}
+
+void terminal_writestring(const char *s) {
+    while (*s) {
+        terminal_putchar(*s);
+        s++;
+    }
+}
+
+void terminal_setcolor(uint8_t color) {
+    terminal_color = color;
+}
+
+void terminal_clear(void) {
+    for (int y = 0; y < VGA_HEIGHT; y++) {
+        for (int x = 0; x < VGA_WIDTH; x++) {
+            VGA_MEMORY[y * VGA_WIDTH + x] =
+                vga_entry(' ', terminal_color);
+        }
+    }
+    terminal_row = 0;
+    terminal_column = 0;
+}
+
+// ============================================================
+//  2. PORT I/O — talking to hardware chips
+// ============================================================
+
+static inline void outb(uint16_t port, uint8_t value) {
+    asm volatile("outb %0, %1" :: "a"(value), "Nd"(port));
+}
+
+static inline uint8_t inb(uint16_t port) {
+    uint8_t result;
+    asm volatile("inb %1, %0" : "=a"(result) : "Nd"(port));
+    return result;
+}
+
+// ============================================================
+//  3. GDT — Global Descriptor Table
+// ============================================================
+// The CPU uses the GDT to know what memory segments are.
+// We need 3 entries: null, code (0x08), data (0x10).
+
+struct gdt_entry {
+    uint16_t limit_low;
+    uint16_t base_low;
+    uint8_t  base_middle;
+    uint8_t  access;
+    uint8_t  granularity;
+    uint8_t  base_high;
+} __attribute__((packed));
+
+struct gdt_ptr {
+    uint16_t limit;
+    uint32_t base;
+} __attribute__((packed));
+
+static struct gdt_entry gdt[3];
+
+static void gdt_set_entry(int index, uint32_t base, uint32_t limit,
+                          uint8_t access, uint8_t granularity) {
+    gdt[index].base_low    = (uint16_t)(base & 0xFFFF);
+    gdt[index].base_middle = (uint8_t)((base >> 16) & 0xFF);
+    gdt[index].base_high   = (uint8_t)((base >> 24) & 0xFF);
+    gdt[index].limit_low   = (uint16_t)(limit & 0xFFFF);
+    gdt[index].granularity = (uint8_t)((granularity & 0xF0) |
+                                       ((limit >> 16) & 0x0F));
+    gdt[index].access      = access;
+}
+
+void gdt_init(void) {
+    struct gdt_ptr gp;
+
+    gdt_set_entry(0, 0, 0, 0, 0);                    // null descriptor
+    gdt_set_entry(1, 0, 0xFFFFFFFF, 0x9A, 0xCF);     // code: ring 0, 32-bit
+    gdt_set_entry(2, 0, 0xFFFFFFFF, 0x92, 0xCF);     // data: ring 0, 32-bit
+
+    gp.limit = (uint16_t)(sizeof(gdt) - 1);
+    gp.base  = (uint32_t)gdt;
+
+    asm volatile("lgdt %0" :: "m"(gp));
+
+    // Reload all segment registers with the new data segment (0x10)
+    // and far-jump to reload the code segment (0x08).
+    asm volatile(
+        "mov $0x10, %ax\n"
+        "mov %ax, %ds\n"
+        "mov %ax, %es\n"
+        "mov %ax, %fs\n"
+        "mov %ax, %gs\n"
+        "mov %ax, %ss\n"
+        "jmp $0x08, $1f\n"
+        "1:\n"
+    );
+}
+
+// ============================================================
+//  4. PIC — remap hardware interrupts to vectors 32..47
+// ============================================================
+// By default the PIC sends IRQ0..15 to vectors 0..15, which
+// collide with CPU exceptions. We remap them to 32..47.
+
+#define PIC1_COMMAND 0x20
+#define PIC1_DATA    0x21
+#define PIC2_COMMAND 0xA0
+#define PIC2_DATA    0xA1
+
+void pic_remap(void) {
+    uint8_t mask1 = inb(PIC1_DATA);
+    uint8_t mask2 = inb(PIC2_DATA);
+
+    outb(PIC1_COMMAND, 0x11);   // ICW1: begin init
+    outb(PIC2_COMMAND, 0x11);
+    outb(PIC1_DATA, 0x20);      // ICW2: IRQ0 -> vector 32
+    outb(PIC2_DATA, 0x28);      // ICW2: IRQ8 -> vector 40
+    outb(PIC1_DATA, 0x04);      // ICW3: cascade
+    outb(PIC2_DATA, 0x02);
+    outb(PIC1_DATA, 0x01);      // ICW4: 8086 mode
+    outb(PIC2_DATA, 0x01);
+
+    outb(PIC1_DATA, mask1);     // restore masks
+    outb(PIC2_DATA, mask2);
+}
+
+static void pic_send_eoi(uint8_t irq) {
+    if (irq >= 8) {
+        outb(PIC2_COMMAND, 0x20);
+    }
+    outb(PIC1_COMMAND, 0x20);
+}
+
+// ============================================================
+//  5. IDT — Interrupt Descriptor Table
+// ============================================================
+// The IDT tells the CPU which function to run for each
+// interrupt vector. The actual stubs live in interrupts.asm.
+
+struct idt_entry {
+    uint16_t base_low;
+    uint16_t selector;
+    uint8_t  zero;
+    uint8_t  flags;
+    uint16_t base_high;
+} __attribute__((packed));
+
+struct idt_ptr {
+    uint16_t limit;
+    uint32_t base;
+} __attribute__((packed));
+
+static struct idt_entry idt[256];
+
+// ISR stubs (defined in interrupts.asm)
+extern void isr0(void);  extern void isr1(void);  extern void isr2(void);
+extern void isr3(void);  extern void isr4(void);  extern void isr5(void);
+extern void isr6(void);  extern void isr7(void);  extern void isr8(void);
+extern void isr9(void);  extern void isr10(void); extern void isr11(void);
+extern void isr12(void); extern void isr13(void); extern void isr14(void);
+extern void isr15(void); extern void isr16(void); extern void isr17(void);
+extern void isr18(void); extern void isr19(void); extern void isr20(void);
+extern void isr21(void); extern void isr22(void); extern void isr23(void);
+extern void isr24(void); extern void isr25(void); extern void isr26(void);
+extern void isr27(void); extern void isr28(void); extern void isr29(void);
+extern void isr30(void); extern void isr31(void); extern void isr32(void);
+extern void isr33(void); extern void isr34(void); extern void isr35(void);
+extern void isr36(void); extern void isr37(void); extern void isr38(void);
+extern void isr39(void); extern void isr40(void); extern void isr41(void);
+extern void isr42(void); extern void isr43(void); extern void isr44(void);
+extern void isr45(void); extern void isr46(void); extern void isr47(void);
+extern void isr_default(void);
+
+static void idt_set_gate(int n, uint32_t handler, uint16_t selector,
+                         uint8_t flags) {
+    idt[n].base_low  = (uint16_t)(handler & 0xFFFF);
+    idt[n].base_high = (uint16_t)((handler >> 16) & 0xFFFF);
+    idt[n].selector  = selector;
+    idt[n].zero      = 0;
+    idt[n].flags     = flags;
+}
+
+void idt_init(void) {
+    struct idt_ptr ip;
+
+    // Point every vector at the safe default stub first...
+    for (int i = 0; i < 256; i++) {
+        idt_set_gate(i, (uint32_t)isr_default, 0x08, 0x8E);
+    }
+    // ...then install the real stubs for vectors 0..47.
+    void (*stubs[48])(void) = {
+        isr0,  isr1,  isr2,  isr3,  isr4,  isr5,  isr6,  isr7,
+        isr8,  isr9,  isr10, isr11, isr12, isr13, isr14, isr15,
+        isr16, isr17, isr18, isr19, isr20, isr21, isr22, isr23,
+        isr24, isr25, isr26, isr27, isr28, isr29, isr30, isr31,
+        isr32, isr33, isr34, isr35, isr36, isr37, isr38, isr39,
+        isr40, isr41, isr42, isr43, isr44, isr45, isr46, isr47
+    };
+    for (int i = 0; i < 48; i++) {
+        idt_set_gate(i, (uint32_t)stubs[i], 0x08, 0x8E);
+    }
+
+    ip.limit = (uint16_t)(sizeof(idt) - 1);
+    ip.base  = (uint32_t)idt;
+
+    asm volatile("lidt %0" :: "m"(ip));
+}
+
+// ============================================================
+//  6. KEYBOARD — PS/2 driver
+// ============================================================
+// The keyboard sends "scancodes" (key numbers) to port 0x60.
+// Press = scancode, release = scancode + 0x80.
+
+#define KEYBOARD_DATA_PORT 0x60
+
+static int shift_pressed = 0;
+
+// Scancode -> ASCII (set 1). Index 0..127.
+static const char keymap[128] = {
+    0,   27,  '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', '\b', '\t',
+    'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n', 0,
+    'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0,   '\\',
+    'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0,   '*', 0,   ' ',
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0
+};
+
+static const char keymap_shift[128] = {
+    0,   27,  '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '\b', '\t',
+    'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', '\n', 0,
+    'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0,   '|',
+    'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0,   '*', 0,   ' ',
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,
+    0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0,   0
+};
+
+// Forward declaration (shell lives below)
+static void shell_input(char c);
+
+static void keyboard_handler(void) {
+    uint8_t scancode = inb(KEYBOARD_DATA_PORT);
+
+    // Shift keys: 0x2A (left press), 0x36 (right press),
+    //             0xAA (left release), 0xB6 (right release)
+    if (scancode == 0x2A || scancode == 0x36) { shift_pressed = 1; return; }
+    if (scancode == 0xAA || scancode == 0xB6) { shift_pressed = 0; return; }
+
+    if (scancode & 0x80) return;   // key release — ignore
+
+    char c = shift_pressed ? keymap_shift[scancode] : keymap[scancode];
+    if (c != 0) {
+        shell_input(c);
+    }
+}
+
+// ============================================================
+//  7. SHELL — echo, backspace, and commands
+// ============================================================
+
+#define SHELL_BUF_SIZE 128
+
+static char shell_buf[SHELL_BUF_SIZE];
+static int  shell_len = 0;
+
+static int str_equal(const char *a, const char *b) {
+    while (*a && *b) {
+        if (*a != *b) return 0;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
+static void shell_run_command(void) {
+    shell_buf[shell_len] = '\0';
+
+    if (str_equal(shell_buf, "help")) {
+        terminal_writestring("Commands: help, clear, echo <text>, about\n");
+    } else if (str_equal(shell_buf, "clear")) {
+        terminal_clear();
+    } else if (str_equal(shell_buf, "about")) {
+        terminal_writestring("My OS - Phase 2 kernel in C.\n");
+        terminal_writestring("Your design arrives in Phase 6!\n");
+    } else if (shell_len > 5 && shell_buf[0] == 'e' && shell_buf[1] == 'c' &&
+               shell_buf[2] == 'h' && shell_buf[3] == 'o' && shell_buf[4] == ' ') {
+        terminal_writestring(shell_buf + 5);
+        terminal_putchar('\n');
+    } else if (shell_len == 0) {
+        // empty line — just print a fresh prompt
+    } else {
+        terminal_writestring("Unknown command. Type 'help'.\n");
+    }
+
+    shell_len = 0;
+    terminal_writestring("myos> ");
+}
+
+static void shell_input(char c) {
+    if (c == '\n') {
+        terminal_putchar('\n');
+        shell_run_command();
+    } else if (c == '\b') {
+        if (shell_len > 0) {
+            shell_len--;
+            terminal_putchar('\b');
+            terminal_putchar(' ');
+            terminal_putchar('\b');
+        }
+    } else if (shell_len < SHELL_BUF_SIZE - 1) {
+        shell_buf[shell_len] = c;
+        shell_len++;
+        terminal_putchar(c);
+    }
+}
+
+// ============================================================
+//  8. IRQ HANDLER — called from interrupts.asm
+// ============================================================
+// The stack layout matches the pushes in isr_common_stub:
+// pusha (edi, esi, ebp, esp, ebx, edx, ecx, eax), then ONE
+// segment register (ds), then int number + error code,
+// then the CPU-pushed eip/cs/eflags. Order matters!
+
+struct regs {
+    uint32_t ds;
+    uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax;
+    uint32_t int_no, err_code;
+    uint32_t eip, cs, eflags;
+};
+
+void irq_handler(struct regs *r) {
+    if (r->int_no < 32) {
+        // CPU exception (divide by zero, page fault, ...) — halt.
+        terminal_setcolor(COLOR_LIGHT_RED);
+        terminal_writestring("\n*** CPU EXCEPTION - system halted ***\n");
+        terminal_setcolor(COLOR_LIGHT_GRAY);
+        for (;;) {
+            asm volatile("hlt");
+        }
+    }
+
+    if (r->int_no >= 48) {
+        return;   // unknown vector (default stub) — ignore
+    }
+
+    uint8_t irq = (uint8_t)(r->int_no - 32);
+
+    if (irq == 1) {
+        keyboard_handler();   // IRQ1 = keyboard
+    }
+
+    pic_send_eoi(irq);
+}
+
+// ============================================================
+//  9. KERNEL ENTRY POINT
+// ============================================================
+
+void kernel_main(void) {
+    terminal_clear();
+
+    terminal_setcolor(COLOR_LIGHT_GREEN);
+    terminal_writestring("MY OS - Phase 2 kernel in C\n");
+    terminal_setcolor(COLOR_LIGHT_GRAY);
+    terminal_writestring("VGA text mode, GDT, IDT and keyboard are live.\n");
+    terminal_writestring("Type 'help' and press Enter.\n\n");
+
+    gdt_init();
+    pic_remap();
+    idt_init();
+
+    asm volatile("sti");   // enable hardware interrupts
+
+    terminal_writestring("myos> ");
+
+    for (;;) {
+        asm volatile("hlt");   // sleep until the next interrupt
+    }
+}

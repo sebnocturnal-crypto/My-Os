@@ -1,14 +1,21 @@
-# Phase 1 Makefile — builds & runs your bootloader in QEMU
-# Install tools first (Ubuntu/Debian):
-#   sudo apt install nasm qemu-system-x86
+# ============================================
+#  boot/Makefile — Phase 1 build
+#  make        -> build boot.img (floppy image)
+#  make run    -> build + boot in QEMU
+#  make clean  -> remove build files
+# ============================================
 
-all: boot.bin
+ASM = nasm
 
-boot.bin: boot.asm
-	nasm -f bin boot.asm -o boot.bin
+all: boot.img
 
-run: boot.bin
-	qemu-system-i386 -drive format=raw,file=boot.bin,if=floppy
+boot.img: boot.asm
+	$(ASM) -f bin boot.asm -o boot.img
+
+run: boot.img
+	qemu-system-i386 -fda boot.img
 
 clean:
-	rm -f boot.bin
+	rm -f boot.img
+
+.PHONY: all run clean
