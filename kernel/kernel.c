@@ -6,6 +6,7 @@
 // ============================================
 
 #include <stdint.h>
+#include "memory.h"
 #include <stddef.h>
 
 // ============================================================
@@ -84,6 +85,14 @@ void terminal_writestring(const char *s) {
         terminal_putchar(*s);
         s++;
     }
+}
+
+void terminal_writenum(uint32_t n) {
+    char buf[11];
+    int i = 0;
+    if (n == 0) { terminal_putchar('0'); return; }
+    while (n > 0) { buf[i++] = (char)('0' + n % 10); n /= 10; }
+    while (i > 0) terminal_putchar(buf[--i]);
 }
 
 void terminal_setcolor(uint8_t color) {
@@ -357,12 +366,35 @@ static void shell_run_command(void) {
     shell_buf[shell_len] = '\0';
 
     if (str_equal(shell_buf, "help")) {
-        terminal_writestring("Commands: help, clear, echo <text>, about\n");
+        terminal_writestring("Commands: help, clear, echo <text>, about, mem, memtest\n");
     } else if (str_equal(shell_buf, "clear")) {
         terminal_clear();
     } else if (str_equal(shell_buf, "about")) {
         terminal_writestring("My OS - Phase 2 kernel in C.\n");
         terminal_writestring("Your design arrives in Phase 6!\n");
+    } else if (str_equal(shell_buf, "mem")) {
+        uint32_t total, used, freeb;
+        heap_stats(&total, &used, &freeb);
+        terminal_writestring("Heap total "); terminal_writenum(total);
+        terminal_writestring(" bytes, used "); terminal_writenum(used);
+        terminal_writestring(", free "); terminal_writenum(freeb);
+        terminal_writestring("\n");
+    } else if (str_equal(shell_buf, "memtest")) {
+        uint8_t *a = kmalloc(100);
+        uint8_t *b = kmalloc(4096);
+        uint8_t *c = kmalloc(64);
+        if (a && b && c) {
+            for (int i = 0; i < 100; i++) a[i] = (uint8_t)i;
+            for (int i = 0; i < 4096; i++) b[i] = 0xAB;
+            int ok = 1;
+            for (int i = 0; i < 100; i++) if (a[i] != (uint8_t)i) ok = 0;
+            for (int i = 0; i < 4096; i++) if (b[i] != 0xAB) ok = 0;
+            terminal_writestring(ok ? "memtest PASS: alloc/write/read/free ok\n"
+                                    : "memtest FAIL: data corrupted\n");
+        } else {
+            terminal_writestring("memtest FAIL: kmalloc returned NULL\n");
+        }
+        kfree(a); kfree(b); kfree(c);
     } else if (shell_len > 5 && shell_buf[0] == 'e' && shell_buf[1] == 'c' &&
                shell_buf[2] == 'h' && shell_buf[3] == 'o' && shell_buf[4] == ' ') {
         terminal_writestring(shell_buf + 5);
@@ -442,14 +474,16 @@ void kernel_main(void) {
     terminal_clear();
 
     terminal_setcolor(COLOR_LIGHT_GREEN);
-    terminal_writestring("MY OS - Phase 2 kernel in C\n");
+    terminal_writestring("MY OS - Phase 3 kernel in C\n");
     terminal_setcolor(COLOR_LIGHT_GRAY);
-    terminal_writestring("VGA text mode, GDT, IDT and keyboard are live.\n");
+    terminal_writestring("VGA, GDT, IDT, keyboard, paging and heap are live.\n");
     terminal_writestring("Type 'help' and press Enter.\n\n");
 
     gdt_init();
     pic_remap();
     idt_init();
+    paging_init();
+    heap_init();
 
     asm volatile("sti");   // enable hardware interrupts
 
