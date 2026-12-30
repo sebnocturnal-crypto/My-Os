@@ -13,7 +13,7 @@ LDFLAGS = -m32 -no-pie -T linker.ld -nostdlib
 ASM     = nasm
 ASMFLAGS = -f elf32
 
-OBJS = boot.o interrupts.o kernel.o
+OBJS = boot.o interrupts.o kernel.o memory.o
 
 all: myos.bin
 
