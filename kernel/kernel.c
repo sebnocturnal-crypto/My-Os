@@ -556,8 +556,24 @@ static void gui_draw(void) {
             if (cx + i < 320 && cy + j < 200) FB[(cy + j) * 320 + cx + i] = COL_EMBER;
     if (cx < 320 && cy < 200) FB[cy * 320 + cx] = COL_WHITE;
 }
+static void gui_set_palette(void) {
+    struct { uint8_t i, r, g, b; } pal[] = {
+        {0, 0, 0, 0},
+        {6, 63, 20, 0},
+        {7, 42, 42, 46},
+        {8, 10, 10, 14},
+        {15, 63, 63, 63},
+    };
+    for (int k = 0; k < 5; k++) {
+        outb(0x3C8, pal[k].i);
+        outb(0x3C9, pal[k].r);
+        outb(0x3C9, pal[k].g);
+        outb(0x3C9, pal[k].b);
+    }
+}
 static void gui_run(void) {
     vga_write_regs(regs_320x200);
+    gui_set_palette();
     gui_active = 1; gui_exit = 0;
     int last_x = -1, last_y = -1;
     while (!gui_exit) {
