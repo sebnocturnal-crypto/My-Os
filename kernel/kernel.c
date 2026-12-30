@@ -426,6 +426,61 @@ static void scheduler_demo(void) {
 }
 
 // ============================================================
+//  6c. PHASE 5 — RAM filesystem
+// ============================================================
+#define FS_MAX_FILES 16
+#define FS_NAME_MAX 32
+#define FS_DATA_MAX 1024
+struct fs_file { int used; char name[FS_NAME_MAX]; char data[FS_DATA_MAX]; uint32_t size; };
+static struct fs_file fs_files[FS_MAX_FILES];
+static int fs_str_equal(const char *a, const char *b) {
+    while (*a && *b) { if (*a != *b) return 0; a++; b++; }
+    return *a == *b;
+}
+static uint32_t fs_strlen(const char *s) { uint32_t n = 0; while (s[n]) n++; return n; }
+static struct fs_file *fs_find(const char *name) {
+    for (int i = 0; i < FS_MAX_FILES; i++)
+        if (fs_files[i].used && fs_str_equal(fs_files[i].name, name)) return &fs_files[i];
+    return 0;
+}
+static int fs_write_file(const char *name, const char *text) {
+    struct fs_file *f = fs_find(name);
+    if (!f) {
+        for (int i = 0; i < FS_MAX_FILES; i++)
+            if (!fs_files[i].used) { f = &fs_files[i]; break; }
+        if (!f) return 0;
+        f->used = 1;
+        uint32_t n = fs_strlen(name);
+        if (n >= FS_NAME_MAX) n = FS_NAME_MAX - 1;
+        for (uint32_t i = 0; i < n; i++) f->name[i] = name[i];
+        f->name[n] = '\0';
+    }
+    uint32_t n = fs_strlen(text);
+    if (n >= FS_DATA_MAX) n = FS_DATA_MAX - 1;
+    for (uint32_t i = 0; i < n; i++) f->data[i] = text[i];
+    f->data[n] = '\0';
+    f->size = n;
+    return 1;
+}
+static void fs_init(void) {
+    for (int i = 0; i < FS_MAX_FILES; i++) fs_files[i].used = 0;
+    fs_write_file("readme.txt", "Welcome to My OS. This file lives in RAM.\nTry: ls, cat readme.txt, write note.txt hello, cat note.txt, rm note.txt\n");
+    fs_write_file("about.txt", "My OS Phase 5: RAM filesystem. Your design arrives Phase 6.\n");
+}
+static void fs_ls(void) {
+    int count = 0;
+    for (int i = 0; i < FS_MAX_FILES; i++) {
+        if (!fs_files[i].used) continue;
+        terminal_writestring(fs_files[i].name);
+        terminal_writestring("  ");
+        terminal_writenum(fs_files[i].size);
+        terminal_writestring(" bytes\n");
+        count++;
+    }
+    if (count == 0) terminal_writestring("(no files)\n");
+}
+
+// ============================================================
 //  7. SHELL — echo, backspace, and commands
 // ============================================================
 
@@ -446,7 +501,7 @@ static void shell_run_command(void) {
     shell_buf[shell_len] = '\0';
 
     if (str_equal(shell_buf, "help")) {
-        terminal_writestring("Commands: help, clear, echo <text>, about, mem, memtest, uptime, mouse, tasks\n");
+        terminal_writestring("Commands: help, clear, echo <text>, about, mem, memtest, uptime, mouse, tasks, ls, cat <file>, write <file> <text>, rm <file>\n");
     } else if (str_equal(shell_buf, "clear")) {
         terminal_clear();
     } else if (str_equal(shell_buf, "about")) {
@@ -487,6 +542,27 @@ static void shell_run_command(void) {
         terminal_writestring("\nMove/click in QEMU, then run mouse again.\n");
     } else if (str_equal(shell_buf, "tasks")) {
         scheduler_demo();
+    } else if (str_equal(shell_buf, "ls")) {
+        fs_ls();
+    } else if (shell_len > 4 && shell_buf[0]=='c' && shell_buf[1]=='a' && shell_buf[2]=='t' && shell_buf[3]==' ') {
+        struct fs_file *f = fs_find(shell_buf + 4);
+        if (f) terminal_writestring(f->data);
+        else terminal_writestring("No such file. Try ls.\n");
+    } else if (shell_len > 3 && shell_buf[0]=='r' && shell_buf[1]=='m' && shell_buf[2]==' ') {
+        struct fs_file *f = fs_find(shell_buf + 3);
+        if (f) { f->used = 0; terminal_writestring("Deleted.\n"); }
+        else terminal_writestring("No such file. Try ls.\n");
+    } else if (shell_len > 6 && shell_buf[0]=='w' && shell_buf[1]=='r' && shell_buf[2]=='i' && shell_buf[3]=='t' && shell_buf[4]=='e' && shell_buf[5]==' ') {
+        char *name = shell_buf + 6;
+        char *space = name;
+        while (*space && *space != ' ') space++;
+        if (*space == ' ') {
+            *space = '\0';
+            if (fs_write_file(name, space + 1)) terminal_writestring("Written.\n");
+            else terminal_writestring("Filesystem full.\n");
+        } else {
+            terminal_writestring("Usage: write <file> <text>\n");
+        }
     } else if (shell_len > 5 && shell_buf[0] == 'e' && shell_buf[1] == 'c' &&
                shell_buf[2] == 'h' && shell_buf[3] == 'o' && shell_buf[4] == ' ') {
         terminal_writestring(shell_buf + 5);
@@ -570,9 +646,9 @@ void kernel_main(void) {
     terminal_clear();
 
     terminal_setcolor(COLOR_LIGHT_GREEN);
-    terminal_writestring("MY OS - Phase 4 kernel in C\n");
+    terminal_writestring("MY OS - Phase 5 kernel in C\n");
     terminal_setcolor(COLOR_LIGHT_GRAY);
-    terminal_writestring("VGA, GDT, IDT, keyboard, paging, heap, timer, mouse, tasks are live.\n");
+    terminal_writestring("VGA, GDT, IDT, keyboard, paging, heap, timer, mouse, tasks, filesystem are live.\n");
     terminal_writestring("Type 'help' and press Enter.\n\n");
 
     gdt_init();
@@ -582,6 +658,7 @@ void kernel_main(void) {
     heap_init();
     timer_init();
     mouse_init();
+    fs_init();
     outb(PIC1_DATA, (uint8_t)(inb(PIC1_DATA) & ~0x07));
     outb(PIC2_DATA, (uint8_t)(inb(PIC2_DATA) & ~0x10));
 
