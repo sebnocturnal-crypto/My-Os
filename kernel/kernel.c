@@ -393,8 +393,7 @@ static void mouse_init(void) {
     mouse_write(0xF4); (void)mouse_read();
 }
 
-static void mouse_handler(void) {
-    uint8_t b = inb(0x60);
+static void mouse_feed(uint8_t b) {
     if (mouse_cycle == 0 && (b & 0x08) == 0) return;
     mouse_packet[mouse_cycle++] = b;
     if (mouse_cycle < 3) return;
@@ -419,6 +418,11 @@ static void mouse_handler(void) {
     if (mouse_y > 24) mouse_y = 24;
 }
 
+static void mouse_handler(void) { mouse_feed(inb(0x60)); }
+static void mouse_poll(void) {
+    uint8_t st = inb(0x64);
+    if ((st & 0x01) && (st & 0x20)) mouse_feed(inb(0x60));
+}
 struct task { const char *name; uint32_t steps; };
 static struct task tasks[2] = {{"A", 0}, {"B", 0}};
 
@@ -635,6 +639,7 @@ static void gui_run(void) {
     int last_x = -1, last_y = -1;
     int dragging = 0, drag_dx = 0, drag_dy = 0, was_down = 0;
     while (!gui_exit) {
+        mouse_poll();
         int down = (mouse_buttons & 1) != 0;
         if (down && !was_down) {
             if (win_open && gui_mouse_x >= win_x + 186 && gui_mouse_x < win_x + 196 &&
