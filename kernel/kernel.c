@@ -304,6 +304,7 @@ void idt_init(void) {
 static int shift_pressed = 0;
 static volatile int gui_active = 0;
 static volatile int gui_exit = 0;
+static int gui_mouse_x, gui_mouse_y;
 
 // Scancode -> ASCII (set 1). Index 0..127.
 static const char keymap[128] = {
@@ -341,7 +342,13 @@ static void keyboard_handler(void) {
 
     if (scancode & 0x80) return;   // key release — ignore
 
-    if (gui_active && scancode == 0x01) { gui_exit = 1; return; }
+    if (gui_active) {
+        if (scancode == 0x01) { gui_exit = 1; return; }
+        if (scancode == 0x48) { gui_mouse_y -= 8; if (gui_mouse_y < 0) gui_mouse_y = 0; return; }
+        if (scancode == 0x50) { gui_mouse_y += 8; if (gui_mouse_y > 199) gui_mouse_y = 199; return; }
+        if (scancode == 0x4B) { gui_mouse_x -= 8; if (gui_mouse_x < 0) gui_mouse_x = 0; return; }
+        if (scancode == 0x4D) { gui_mouse_x += 8; if (gui_mouse_x > 319) gui_mouse_x = 319; return; }
+    }
     char c = shift_pressed ? keymap_shift[scancode] : keymap[scancode];
     if (c != 0) {
         shell_input(c);
@@ -362,7 +369,7 @@ static void timer_init(void) {
 }
 
 static int mouse_x = 40, mouse_y = 12;
-static int gui_mouse_x = 160, gui_mouse_y = 100;
+/* gui_mouse_x/y declared above keyboard handler */
 static uint32_t mouse_buttons = 0, mouse_packets = 0;
 static uint8_t mouse_cycle = 0;
 static uint8_t mouse_packet[3];
@@ -591,6 +598,13 @@ static void gui_draw(void) {
     gui_rect(0, 0, 320, 14, COL_DARK);
     gui_rect(0, 14, 320, 1, COL_EMBER);
     gui_text(8, 4, "MY OS", COL_EMBER);
+    gui_text(200, 4, "PKT", COL_STEEL);
+    { char buf[12]; int n = 0; uint32_t v = mouse_packets;
+      if (v == 0) buf[n++] = '0';
+      char rev[12]; int r = 0;
+      while (v) { rev[r++] = (char)('0' + v % 10); v /= 10; }
+      while (r) buf[n++] = rev[--r];
+      buf[n] = 0; gui_text(226, 4, buf, COL_WHITE); }
     gui_text(262, 4, "PHASE 6", COL_STEEL);
     if (win_open) {
         gui_rect(win_x, win_y, 200, 110, COL_DARK);
@@ -633,6 +647,8 @@ static void gui_set_palette(void) {
     }
 }
 static void gui_run(void) {
+    mouse_init();
+    if (gui_mouse_x == 0 && gui_mouse_y == 0) { gui_mouse_x = 160; gui_mouse_y = 100; }
     vga_write_regs(regs_320x200);
     gui_set_palette();
     gui_active = 1; gui_exit = 0;
@@ -664,6 +680,8 @@ static void gui_run(void) {
             if (win_y > 66) win_y = 66;
             last_x = -1;
         }
+        static uint32_t last_pkt = 0;
+        if (mouse_packets != last_pkt) { last_pkt = mouse_packets; last_x = -1; }
         if (gui_mouse_x != last_x || gui_mouse_y != last_y) {
             gui_draw();
             last_x = gui_mouse_x; last_y = gui_mouse_y;
